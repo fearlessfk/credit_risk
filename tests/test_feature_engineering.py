@@ -177,3 +177,50 @@ def test_select_features_by_vif_no_removal_when_clean():
     rng = np.random.default_rng(7)
     X = pd.DataFrame({c: rng.normal(size=200) for c in ['a', 'b', 'c']})
     assert select_features_by_vif(X, verbose=False) == ['a', 'b', 'c']
+
+
+# ---------------- M3 修复: WOE 单调性 ----------------
+
+def _make_u_shape_df(n: int = 6000, seed: int = 11) -> pd.DataFrame:
+    """构造 U 型违约率（两端高风险）：等频分箱后 WOE 必然非单调。"""
+    rng = np.random.default_rng(seed)
+    x = rng.uniform(0, 1, n)
+    p = 0.1 + 0.5 * (x - 0.5) ** 2 * 4        # 两端 p→0.6，中间 p→0.1
+    y = (rng.uniform(0, 1, n) < p).astype(int)
+    return pd.DataFrame({'f': x, 'Default': y})
+
+
+def test_woebinner_default_keeps_non_monotonic_shape():
+    # 默认行为不变：纯等频，U 型数据的 WOE 允许非单调
+    df = _make_u_shape_df()
+    b = WOEBinner(q=8).fit(df, 'f')
+    assert b.is_monotonic_ is False
+
+
+def test_woebinner_monotonic_merge_produces_monotonic_woe():
+    df = _make_u_shape_df()
+    b = WOEBinner(q=8, monotonic=True).fit(df, 'f')
+    assert b.is_monotonic_ is True
+    assert len(b.table_) >= 2                  # 合并到单调或 2 箱为止
+    assert b.iv_ > 0                           # 信息量保留（不为零）
+
+
+def test_woebinner_monotonic_transform_no_nan():
+    # 合并后的边界仍能完整 transform（含越界 clip + 缺失 bin）
+    df = _make_u_shape_df()
+    df.loc[0, 'f'] = np.nan
+    df.loc[1, 'f'] = -99.0                     # 低于训练下界
+    b = WOEBinner(q=8, monotonic=True).fit(df, 'f')
+    out = b.transform(df, 'f')
+    assert out.notna().all()
+    assert out.iloc[0] == pytest.approx(b.missing_woe_)
+
+
+def test_woebinner_monotonic_untouched_when_already_monotonic():
+    # 本来单调的数据（fico 型）不应触发合并：箱数不变
+    df = _make_df()
+    b_plain = WOEBinner(q=5).fit(df, 'fico_n')
+    b_mono = WOEBinner(q=5, monotonic=True).fit(df, 'fico_n')
+    assert b_mono.is_monotonic_ is True
+    assert len(b_mono.table_) == len(b_plain.table_)
+    assert b_mono.iv_ == pytest.approx(b_plain.iv_, rel=1e-9)

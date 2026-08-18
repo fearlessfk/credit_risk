@@ -39,38 +39,80 @@ class WOEBinner:
         binner.fit(train, 'fico_n', 'Default')          # 只学一次（train！）
         train['fico_woe'] = binner.transform(train, 'fico_n')
         oot['fico_woe']   = binner.transform(oot, 'fico_n')   # 复用同一边界+WOE
+
+    monotonic=True 时（评分卡行业惯例）：分箱后 WOE 非单调则迭代合并
+    |ΔWOE| 最小的相邻箱，直到单调（业务可解释）或只剩 2 箱。
+    fit 后可用 is_monotonic_ 检查；monotonic=False（默认）保持纯等频行为。
     """
 
-    def __init__(self, q: int = 10):
+    def __init__(self, q: int = 10, monotonic: bool = False):
         self.q = q
+        self.monotonic = monotonic
         self.edges_: np.ndarray | None = None    # 分箱边界（fit 后才有）
         self.woe_map_ = None                      # 箱 -> WOE 值（fit 后才有）
         self.missing_woe_: float | None = None    # 缺失值专属 WOE
         self.table_: pd.DataFrame | None = None   # 分箱诊断表（count/WOE/IV）
         self.iv_: float | None = None             # 总 IV
+        self.is_monotonic_: bool | None = None    # WOE 是否单调（fit 后才有）
+
+    @staticmethod
+    def _woe_from_counts(good: np.ndarray, bad: np.ndarray) -> np.ndarray:
+        good_pct = good / good.sum()
+        bad_pct = bad / bad.sum()
+        with np.errstate(divide='ignore', invalid='ignore'):
+            return np.log(good_pct / bad_pct)
+
+    @classmethod
+    def _merge_to_monotonic(cls, edges: np.ndarray, good: np.ndarray,
+                            bad: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """迭代合并 |ΔWOE| 最小的相邻箱，直到 WOE 单调或只剩 2 箱。"""
+        tol = 1e-12
+        while len(good) > 2:
+            w = cls._woe_from_counts(good, bad)
+            d = np.diff(w)
+            if (d >= -tol).all() or (d <= tol).all():
+                break
+            i = int(np.argmin(np.abs(d)))          # 差异最小的相邻对
+            good[i] += good[i + 1]
+            bad[i] += bad[i + 1]
+            good = np.delete(good, i + 1)
+            bad = np.delete(bad, i + 1)
+            edges = np.delete(edges, i + 1)        # 去掉被合并箱的内边界
+        return edges, good, bad
 
     def fit(self, df: pd.DataFrame, col: str, target: str = 'Default') -> 'WOEBinner':
         """只从 df（必须是 train）学习分箱边界和 WOE。"""
         bins, edges = pd.qcut(df[col], q=self.q, duplicates='drop', retbins=True)
         g = df.groupby(bins, observed=True)[target].agg(['sum', 'count'])
 
-        good = g['count'] - g['sum']
-        bad = g['sum']
+        good = (g['count'] - g['sum']).to_numpy(dtype=float)
+        bad = g['sum'].to_numpy(dtype=float)
+        edges = np.asarray(edges, dtype=float)
+
+        if self.monotonic:
+            edges, good, bad = self._merge_to_monotonic(edges, good, bad)
+
         good_pct = good / good.sum()
         bad_pct = bad / bad.sum()
-        with np.errstate(divide='ignore'):            # 防 log(0) 报警
+        with np.errstate(divide='ignore', invalid='ignore'):
             woe = np.log(good_pct / bad_pct)
 
+        intervals = pd.IntervalIndex.from_breaks(edges, closed='right')
         table = pd.DataFrame({
-            'count': g['count'],
-            'default_rate': bad / g['count'],
+            'count': (good + bad),
+            'default_rate': bad / (good + bad),
             'good_pct': good_pct,
             'bad_pct': bad_pct,
             'woe': woe,
             'iv': (good_pct - bad_pct) * woe,
-        })
+        }, index=intervals)
+
         self.edges_ = edges
-        self.woe_map_ = table['woe']
+        # woe_map_ 用整数箱号索引（0..n-1），transform 经 cat.codes 映射——
+        # 避免区间对象哈希/闭端不一致导致的错配（修复记录 2026-08-18）。
+        self.woe_map_ = pd.Series(woe, index=pd.RangeIndex(len(woe)))
+        d = np.diff(woe)
+        self.is_monotonic_ = bool((d >= -1e-12).all() or (d <= 1e-12).all())
 
         missing = df[col].isna()
         if missing.any():
@@ -98,7 +140,10 @@ class WOEBinner:
 
         边界外处理（生产兜底，与 CategoryWOEBinner 的未见类别同理念）：
         低于最小边界 -> 首箱 WOE；高于最大边界 -> 末箱 WOE（clip）。
-        缺失值必须已有 missing bin，否则报错。
+        缺失值 -> missing bin 的 WOE；若 fit 时没见过缺失（missing_woe_
+        为 None），则赋中性 WOE=0（人群平均风险）并打 warning——生产
+        打分不崩溃，缺失兜底是刚需（修复记录 2026-08-18：dev/cal 切片
+        实测触发过旧版的硬报错）。
         """
         if self.edges_ is None:
             raise RuntimeError('请先调用 fit() 学习分箱参数')
@@ -111,15 +156,19 @@ class WOEBinner:
         if n_oob:
             logger.warning('WOE[%s] 有 %d 个值超出训练边界，已 clip 到首/末箱', col, n_oob)
 
-        mapped = pd.cut(clipped, bins=self.edges_, include_lowest=True).map(
-            self.woe_map_
-        ).astype(float)
+        codes = pd.cut(clipped, bins=self.edges_,
+                       include_lowest=True).cat.codes.to_numpy()
+        mapped = pd.Series(codes, index=raw.index).map(self.woe_map_).astype(float)
 
         missing = raw.isna()
         if missing.any():
             if self.missing_woe_ is None:
-                raise ValueError(f'{col} 在 transform 中出现缺失，但 fit 数据没有缺失 bin')
-            mapped.loc[missing] = self.missing_woe_
+                logger.warning(
+                    'WOE[%s] transform 出现 %d 个缺失，但 fit 数据无缺失 bin，'
+                    '已赋中性 WOE=0（人群平均风险）', col, int(missing.sum()))
+                mapped.loc[missing] = 0.0
+            else:
+                mapped.loc[missing] = self.missing_woe_
 
         unmapped = mapped.isna() & raw.notna()
         if unmapped.any():
@@ -204,8 +253,46 @@ class CategoryWOEBinner:
 
 def calc_iv(df: pd.DataFrame, col: str, target: str = 'Default',
             q: int = 10) -> float:
-    """快速 IV 筛查（诊断用）。IV 解读：<0.02 无预测力 / 0.1~0.3 中等 / >0.5 可疑查泄露。"""
+    """快速 IV 筛查（诊断用）。IV 解读：<0.02 无预测力 / 0.1~0.3 中等 / >0.5 可疑查泄露。
+
+    用法：calc_iv(train_df, 'fico_n', 'Default', q=5)
+    注意：只传 train（WOE/IV 依赖 Default 标签，禁止用全量数据算——M3 修复记录 2026-08-18）。
+    """
     return WOEBinner(q=q).fit(df, col, target).iv_
+
+
+def build_woe_features(base: pd.DataFrame, apply_to: list[pd.DataFrame],
+                       num_feats: list[str], cat_feats: list[str],
+                       q: int = 5, min_samples_cat: int = 1000,
+                       target: str = 'Default',
+                       monotonic: bool = False) -> tuple[list[pd.DataFrame], dict]:
+    """统一的 WOE 特征构建（消灭 13 个 notebook 的复制粘贴，修复记录 2026-08-18）。
+
+    铁律：只在 base（必须是 train 或 dev）上 fit，再套用到 apply_to 里的
+    任意数据（train/OOT/新数据）。返回 (转换后的矩阵列表, {特征: binner})。
+    binner 字典留给生产持久化（pickle），是新数据打分的唯一依赖。
+
+    参数
+    ----
+    base : fit 用数据（含 target 列）
+    apply_to : 需要 transform 的数据列表（通常包含 base 自身）
+    num_feats / cat_feats : 数值/分类特征列名
+    monotonic : 数值特征是否强制 WOE 单调
+    """
+    binners: dict = {}
+    for c in num_feats:
+        b = WOEBinner(q=q, monotonic=monotonic).fit(base, c, target)
+        binners[c] = b
+    for c in cat_feats:
+        binners[c] = CategoryWOEBinner(min_samples=min_samples_cat).fit(base, c, target)
+
+    outs = []
+    for df in apply_to:
+        X = pd.DataFrame(index=df.index)
+        for c in num_feats + cat_feats:
+            X[c] = binners[c].transform(df, c)
+        outs.append(X)
+    return outs, binners
 
 
 def calc_vif(X: pd.DataFrame) -> pd.Series:
