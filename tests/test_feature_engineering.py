@@ -1,0 +1,179 @@
+import numpy as np
+import pandas as pd
+import pytest
+
+from src.feature_engineering import (WOEBinner, CategoryWOEBinner, bin_numeric,
+                                     calc_iv, calc_vif, select_features_by_vif)
+
+
+def _make_df(n: int = 2000) -> pd.DataFrame:
+    """构造"fico 越高违约越少"的合成数据，保证 IV > 0。"""
+    rng = np.random.default_rng(42)
+    fico = rng.uniform(600, 850, n)
+    p = 0.8 - (fico - 600) / 250 * 0.6          # 违约概率随 fico 线性下降
+    y = (rng.uniform(0, 1, n) < p).astype(int)
+    return pd.DataFrame({'fico_n': fico, 'Default': y})
+
+
+def test_bin_numeric_returns_count_and_rate():
+    df = _make_df()
+    t = bin_numeric(df, 'fico_n', q=5)
+    assert list(t.columns) == ['count', 'default_rate']
+    assert t['count'].sum() == len(df)
+
+
+def test_woebinner_fit_sets_attributes():
+    df = _make_df()
+    b = WOEBinner(q=5).fit(df, 'fico_n')
+    assert b.edges_ is not None
+    assert b.iv_ is not None and b.iv_ > 0
+
+
+def test_woebinner_transform_is_float():
+    df = _make_df()
+    b = WOEBinner(q=5).fit(df, 'fico_n')
+    out = b.transform(df, 'fico_n')
+    assert out.notna().sum() == len(df)
+    assert out.dtype == np.float64              # 回归测试：不能是 category
+
+
+def test_woebinner_transform_keeps_missing_as_a_woe_bin():
+    df = _make_df()
+    df.loc[0, 'fico_n'] = np.nan
+
+    b = WOEBinner(q=5).fit(df, 'fico_n')
+    out = b.transform(df, 'fico_n')
+
+    assert b.missing_woe_ is not None
+    assert out.notna().all()                     # 缺失不能污染模型输入
+    assert out.iloc[0] == pytest.approx(b.missing_woe_)
+
+
+def test_woebinner_transform_clips_out_of_bounds_to_first_last_bin():
+    # OOT 出现超过训练上下限的值（M6 实测命中 revenue/dti_n）：
+    # 不能报错也不能变 NaN，应 clip 到首箱/末箱。
+    df = _make_df()
+    df.loc[0, 'fico_n'] = df['fico_n'].min() - 999   # 远低于训练下界
+    df.loc[1, 'fico_n'] = df['fico_n'].max() + 999   # 远高于训练上界
+
+    b = WOEBinner(q=5).fit(df, 'fico_n')
+    out = b.transform(df, 'fico_n')
+
+    assert out.notna().all()                     # 不产生 NaN
+    # 超低值 = 首箱 WOE，超高值 = 末箱 WOE
+    first_bins = b.table_['woe']                  # 行=箱区间（升序），第一行=首箱
+    assert out.iloc[0] == pytest.approx(float(first_bins.iloc[0]))
+    assert out.iloc[1] == pytest.approx(float(first_bins.iloc[-1]))
+
+
+# ---------------- M5.5: 分类特征 WOE ----------------
+
+def _make_category_df(n: int = 3000, seed: int = 42) -> pd.DataFrame:
+    """构造一个含低频类别 + 缺失的分类特征。"""
+    rng = np.random.default_rng(seed)
+    cats = rng.choice(['good_cat', 'bad_cat', 'mid_cat', 'rare_1', 'rare_2'],
+                      size=n, p=[0.35, 0.25, 0.35, 0.02, 0.03])
+    p_bad = pd.Series(cats).map({
+        'good_cat': 0.05, 'bad_cat': 0.5, 'mid_cat': 0.2,
+        'rare_1': 0.2, 'rare_2': 0.2,
+    }).to_numpy()
+    y = (rng.uniform(0, 1, n) < p_bad).astype(int)
+    df = pd.DataFrame({'cat': cats, 'Default': y})
+    df.loc[0, 'cat'] = np.nan
+    return df
+
+
+def test_category_woe_fit_builds_map():
+    df = _make_category_df()
+    b = CategoryWOEBinner(min_samples=200).fit(df, 'cat')
+    assert b.iv_ is not None and b.iv_ > 0.01       # good_cat vs bad_cat 分离 -> IV>0
+    assert 'rare_1' in b.merged_categories_          # 低频被合并
+    assert b.others_woe_ is not None
+    assert b.missing_woe_ is not None                # 缺失单独 bin
+
+
+def test_category_woe_transform_maps_missing_to_bin():
+    df = _make_category_df()
+    b = CategoryWOEBinner(min_samples=200).fit(df, 'cat')
+    out = b.transform(df, 'cat')
+    assert out.notna().all()                         # 无 NaN 污染模型
+    assert out.iloc[0] == pytest.approx(b.missing_woe_)   # 缺失 -> missing bin
+
+
+def test_category_woe_transform_unknown_category_falls_to_other():
+    df = _make_category_df()
+    b = CategoryWOEBinner(min_samples=200).fit(df, 'cat')
+
+    new = pd.DataFrame({'cat': ['brand_new_cat']})   # 训练集没见过的类别
+    out = b.transform(new, 'cat')
+    assert out.iloc[0] == pytest.approx(b.others_woe_)   # 落到 OTHER，不崩
+
+
+def test_category_woe_transform_low_freq_falls_to_other():
+    df = _make_category_df()
+    b = CategoryWOEBinner(min_samples=200).fit(df, 'cat')
+    out = b.transform(df, 'cat')
+    rare_mask = df['cat'].isin(['rare_1', 'rare_2'])
+    assert np.allclose(out[rare_mask].to_numpy(), b.others_woe_)  # 低频合并进 OTHER
+
+
+def test_category_woe_transform_before_fit_raises():
+    df = _make_category_df()
+    with pytest.raises(RuntimeError):
+        CategoryWOEBinner().transform(df, 'cat')
+
+
+def test_woebinner_transform_before_fit_raises():
+    df = _make_df()
+    with pytest.raises(RuntimeError):
+        WOEBinner(q=5).transform(df, 'fico_n')
+
+
+def test_calc_iv_zero_information():
+    # 每箱好坏各半 → WOE=0 → IV≈0
+    df = pd.DataFrame({'f': [1, 1, 2, 2, 3, 3],
+                       'Default': [0, 1, 0, 1, 0, 1]})
+    assert calc_iv(df, 'f', q=3) == pytest.approx(0.0, abs=1e-6)
+
+
+def test_calc_iv_positive_when_separated():
+    df = _make_df()
+    assert calc_iv(df, 'fico_n', q=10) > 0.01
+
+
+# ---------------- M4: VIF ----------------
+
+def test_calc_vif_no_collinearity():
+    rng = np.random.default_rng(7)
+    X = pd.DataFrame({c: rng.normal(size=200) for c in ['a', 'b', 'c']})
+    assert (calc_vif(X) < 5).all()
+
+
+def test_calc_vif_drops_nan_rows():
+    X = pd.DataFrame({
+        'a': [1.0, 2.0, np.nan, 4.0, 5.0],
+        'b': [2.0, 4.0, 6.0, 8.0, 10.0],
+    })
+    vif = calc_vif(X)                        # 内部 dropna，不该报错
+    assert len(vif) == 2
+
+
+def test_select_features_by_vif_removes_twin():
+    rng = np.random.default_rng(7)
+    x = rng.normal(size=300)
+    X = pd.DataFrame({
+        'a': x,
+        'b': rng.normal(size=300),
+        'c': x * 1.001 + rng.normal(size=300) * 1e-9,   # c 是 a 的近亲
+    })
+    kept = select_features_by_vif(X, threshold=10, verbose=False)
+    assert len(kept) == 2                    # 近亲只留一个
+    assert 'b' in kept                       # 独立特征一定保留
+    assert ('a' in kept) or ('c' in kept)    # a/c 二选一
+    assert (calc_vif(X[kept]) < 10).all()    # 剔除后全部合格
+
+
+def test_select_features_by_vif_no_removal_when_clean():
+    rng = np.random.default_rng(7)
+    X = pd.DataFrame({c: rng.normal(size=200) for c in ['a', 'b', 'c']})
+    assert select_features_by_vif(X, verbose=False) == ['a', 'b', 'c']

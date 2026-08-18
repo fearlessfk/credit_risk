@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.pytest_cache/
+# 数据不入库：raw 原始数据 + processed 可由 run_all 再生
+data/
+# 模型工件（可再训练再生）
+output/models/

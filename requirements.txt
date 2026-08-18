@@ -1,0 +1,9 @@
+pandas>=2.0
+numpy>=1.26
+scikit-learn>=1.2
+statsmodels>=0.14
+xgboost>=3.0
+shap>=0.52
+matplotlib>=3.8
+jupyterlab>=4.0
+pytest>=8.0

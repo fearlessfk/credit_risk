@@ -1,0 +1,11 @@
+# 项目配置（配置驱动：路径/参数集中管理，不硬编码）
+data:
+  raw_path: "data/raw/LC_loans_granting_model_dataset.csv"
+  processed_path: "data/processed/credit_clean.csv"
+
+cleaning:
+  emp_length_missing: ["NI"]
+  dti_mask: 999.0
+
+split:
+  train_ratio: 0.7
