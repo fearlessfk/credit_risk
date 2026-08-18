@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from src.modeling import LogisticClassifier, nll, sigmoid
+from src.modeling import LogisticClassifier, nll, recalibrate_intercept, sigmoid
 
 
 def _make_logistic_df(n: int = 2000) -> pd.DataFrame:
@@ -112,3 +112,48 @@ def test_nll_helper():
     y = np.array([1.0, 0.0, 1.0])
     p = np.array([0.9, 0.8, 0.7])
     assert nll(y, p) == pytest.approx(-np.mean([np.log(0.9), np.log(0.2), np.log(0.7)]))
+
+
+# ---------------- M8 闭环: recalibration（截距平移） ----------------
+
+def _biased_model(n=4000, seed=7):
+    """拟合后人为压低截距 1.0，模拟 population drift 造成的系统性低估。"""
+    rng = np.random.default_rng(seed)
+    X = pd.DataFrame({'x1': rng.normal(size=n), 'x2': rng.normal(size=n)})
+    z = -1.0 * X['x1'] + 0.5 * X['x2']
+    p = 1 / (1 + np.exp(-z))
+    y = (rng.uniform(0, 1, n) < p).astype(int)
+    clf = LogisticClassifier().fit(X, y)
+    clf.model_.intercept_[0] -= 1.0            # 注入偏差
+    return clf, X, y
+
+
+def test_recalibrate_aligns_mean_prediction():
+    clf, X, y = _biased_model()
+    info = recalibrate_intercept(clf, X, y)
+    # 不动点迭代后均值概率应精确对齐（sigmoid 非线性已被迭代吸收）
+    assert info['pred_after'] == pytest.approx(info['actual_rate'], abs=1e-3)
+    assert abs(info['pred_after'] - info['actual_rate']) < \
+        abs(info['pred_before'] - info['actual_rate'])
+
+
+def test_recalibrate_preserves_ranking_ks_invariant():
+    # 截距平移是严格单调变换：KS 必须逐位不变
+    from src.validation import ks as ks_fn
+    clf, X, y = _biased_model()
+    ks_before = ks_fn(y, clf.predict_proba(X))
+    recalibrate_intercept(clf, X, y)
+    ks_after = ks_fn(y, clf.predict_proba(X))
+    assert ks_after == pytest.approx(ks_before, abs=1e-12)
+
+
+def test_recalibrate_moves_gap_in_right_direction():
+    clf, X, y = _biased_model()
+    info = recalibrate_intercept(clf, X, y)
+    assert info['gap_logit'] > 0               # 低估 -> 截距上调
+    assert info['pred_after'] > info['pred_before']
+
+
+def test_recalibrate_before_fit_raises():
+    with pytest.raises(RuntimeError):
+        recalibrate_intercept(LogisticClassifier(), np.zeros((3, 1)), np.array([0, 1, 0]))

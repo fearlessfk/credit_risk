@@ -118,3 +118,54 @@ class LogisticClassifier:
 
     def _is_fitted(self) -> bool:
         return hasattr(self.model_, 'coef_')
+
+
+def recalibrate_intercept(clf: LogisticClassifier, X_cal, y_cal,
+                          tol: float = 1e-6, max_iter: int = 50) -> dict:
+    """M8 校准闭环：在校准集上平移截距，修复 PD 的系统性偏差（recalibration）。
+
+    背景：H-L 检验发现 OOT 校准不合格（预测均值 17.6% vs 实际 22.95%），
+    属 population drift 导致的整体偏移，而非排序失效——修复用截距平移
+    （单参数 Platt scaling），不动斜率，排序（KS/AUC）严格不变。
+
+    数据红线：X_cal/y_cal 必须来自 train 内部按时间切出的尾部切片
+    （dev/cal split），**绝不允许用 OOT 校准**——否则 OOT 验证被污染。
+
+    数学：δ = ln(actual_rate / predicted_rate) 作用于 logit 空间。
+    因 sigmoid 非线性，单步平移只能近似对齐；这里做不动点迭代
+    δ_{k+1} = δ_k + ln(actual/mean_p(δ_k))，直到均值概率精确收敛
+    （|mean_p - actual| < tol，通常 <10 次迭代）。
+
+    就地修改 clf 并返回诊断信息 dict（gap_logit / pred_before /
+    pred_after / actual_rate / n_iter）。
+    """
+    if not clf._is_fitted():
+        raise RuntimeError('请先 fit 再 recalibrate')
+
+    y = np.asarray(y_cal, dtype=float)
+    actual_rate = float(y.mean())
+    pred_before = float(clf.predict_proba(X_cal).mean())
+    if pred_before <= 0 or pred_before >= 1:
+        raise ValueError(f'校准集预测均值非法: {pred_before}')
+    if actual_rate <= 0 or actual_rate >= 1:
+        raise ValueError(f'校准集实际违约率必须为 (0,1)，收到 {actual_rate}')
+
+    beta0_orig = float(clf.model_.intercept_[0])
+    delta = 0.0
+    n_iter = 0
+    for n_iter in range(1, max_iter + 1):
+        clf.model_.intercept_[0] = beta0_orig + delta
+        mean_p = float(clf.predict_proba(X_cal).mean())
+        if abs(mean_p - actual_rate) < tol:
+            break
+        delta += float(np.log(actual_rate / mean_p))
+
+    clf.model_.intercept_[0] = beta0_orig + delta
+
+    return {
+        'gap_logit': round(delta, 4),
+        'pred_before': round(pred_before, 4),
+        'pred_after': round(float(clf.predict_proba(X_cal).mean()), 4),
+        'actual_rate': round(actual_rate, 4),
+        'n_iter': n_iter,
+    }
