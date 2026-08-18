@@ -31,6 +31,28 @@ def hidden_missing_scan(df: pd.DataFrame, suspicious: list[str]) -> pd.Series:
     return df.loc[:, text_cols].isin(suspicious).sum()
 
 
+def missing_vs_target(df: pd.DataFrame, cols: list[str],
+                      target: str = 'Default') -> pd.DataFrame:
+    """EDA 补全：每列在 好(target=0)/坏(target=1) 两组里的缺失率对比。
+
+    业务：若某列在坏客户组缺失率显著更高，说明"缺失本身是风险信号"
+    （MNAR 证据），应保留 missing bin 而不是填充。
+    返回列：missing_rate_good / missing_rate_bad / gap（坏-好）。
+    """
+    for c in cols:
+        if c not in df.columns:
+            raise ValueError(f'缺少列 {c}')
+    if target not in df.columns:
+        raise ValueError(f'缺少目标列 {target}')
+
+    good = df[df[target] == 0]
+    bad = df[df[target] == 1]
+    return pd.DataFrame({
+        'missing_rate_good': good[cols].isna().mean().round(4),
+        'missing_rate_bad': bad[cols].isna().mean().round(4),
+    }).assign(gap=lambda t: (t['missing_rate_bad'] - t['missing_rate_good']).round(4))
+
+
 class DataQualityProfiler:
     """体检器：把缺失率/唯一值/集中度合成一张报告表。"""
 
