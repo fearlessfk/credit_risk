@@ -38,8 +38,8 @@ def test_rwa_and_capital_shape():
     res = rwa_and_capital(pd, ead, lgd=0.45)
     assert len(res['k']) == 3
     assert res['capital'] > 0
-    # RWA = K×EAD 之和
-    assert res['rwa_total'] == pytest.approx(float((res['k'] * ead).sum()))
+    # RWA = 12.5 × K × EAD 之和（回归测试：修复前漏乘 12.5）
+    assert res['rwa_total'] == pytest.approx(float((12.5 * res['k'] * ead).sum()))
 
 
 def test_rwa_capital_ratio():
@@ -47,6 +47,20 @@ def test_rwa_capital_ratio():
     ead = np.array([10000])
     res = rwa_and_capital(pd, ead, lgd=0.45, capital_ratio=0.08)
     assert res['capital'] == pytest.approx(res['rwa_total'] * 0.08)
+
+
+def test_capital_equals_k_times_ead_at_8pct():
+    # 监管恒等式：8% × RWA = K × EAD（12.5 与 8% 互为倒数）
+    rng = np.random.default_rng(11)
+    pd = rng.uniform(0.02, 0.4, 500)
+    ead = rng.uniform(1000, 30000, 500)
+    res = rwa_and_capital(pd, ead, lgd=0.45, capital_ratio=0.08)
+    assert res['capital'] == pytest.approx(float((res['k'] * ead).sum()))
+
+
+def test_rwa_raises_bad_capital_ratio():
+    with pytest.raises(ValueError):
+        rwa_and_capital(np.array([0.1]), np.array([1000]), capital_ratio=0.0)
 
 
 def test_rwa_raises_shape_mismatch():
