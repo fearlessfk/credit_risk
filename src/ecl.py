@@ -58,7 +58,7 @@ def ecl_with_stage(pd_prob, exposure, lgd: float = 0.45,
     """按 Stage 区分期限后算 ECL。
 
     Stage1 提 12 个月（×1）；Stage2 提 lifetime（×tenor_stage2）；
-    Stage3 全额（×1，已违约全额计提）。
+    Stage3 已违约（教学近似 ×1；严格做法是按 lifetime PD 全额计量且利息停止计提）。
 
     返回 (ecl_stage, stage, 汇总表)。
     """
