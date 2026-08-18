@@ -8,9 +8,12 @@
 
 生产要点：
 - 2700 万行全量读入不现实 → 按时间窗分块读 + 抽样
-- Risk_Score 缺失率 67% 本身就是特征（缺失打标，与 M1 同理念）
+- Risk_Score 缺失率：全量数据约 67%；本项目 train 同期窗口抽样后约 4%
+  （两个口径都对：前者是整份数据，后者是 2007-06~2016-04 时间窗内的样本）
 - DTI 是字符串带 % 号 → 解析
 - Policy Code 2 = 非公开产品 → 生产上按需排除
+- 文字列的 'n/a'/'NI' 等伪装缺失必须先转 NaN，
+  否则会被 CategoryWOEBinner 当成一个"类别"（修正记录 2026-08-18）
 """
 
 from __future__ import annotations
@@ -75,8 +78,13 @@ def clean_rejected(df: pd.DataFrame) -> pd.DataFrame:
     清洗后列：loan_amnt / application_d / purpose / fico / dti /
               zip_code / addr_state / emp_length / policy_code /
               fico_missing（0/1，风险分缺失标记）
+
+    注意：purpose 来自自由文本 Loan Title，与批准数据的 14 类 purpose
+    对齐存在噪声（未见类别会落 CategoryWOEBinner 的 OTHER bin）——已知局限。
     """
     out = df.copy()
+    SUSPICIOUS = ['NI', 'n/a', 'N/A', 'Not Available', '', ' ', 'None', 'null']
+
     out['fico'] = pd.to_numeric(out['fico'], errors='coerce')
     out['fico_missing'] = out['fico'].isna().astype(int)
 
@@ -90,7 +98,9 @@ def clean_rejected(df: pd.DataFrame) -> pd.DataFrame:
     out['policy_code'] = pd.to_numeric(out['policy_code'], errors='coerce')
 
     for c in ['purpose', 'zip_code', 'addr_state', 'emp_length']:
-        out[c] = out[c].astype(str).replace({'nan': np.nan, 'None': np.nan})
+        # 先转字符串再统一打回伪装缺失（'n/a' 是被拒数据最常见的缺失伪装）
+        out[c] = out[c].astype(str).str.strip().replace(
+            {s: np.nan for s in SUSPICIOUS})
 
     out['fico'] = out['fico'].astype(float)
     return out.reset_index(drop=True)
