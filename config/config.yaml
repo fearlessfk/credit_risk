@@ -1,11 +1,51 @@
-# 项目配置（配置驱动：路径/参数集中管理，不硬编码）
+# 项目配置（配置驱动：路径/参数/决策集中管理，代码经 src/config.py 读取）
+# 修正记录 2026-08-18：processed_path 由 csv 改为实际产物 parquet；新增全链路参数。
+
 data:
   raw_path: "data/raw/LC_loans_granting_model_dataset.csv"
-  processed_path: "data/processed/credit_clean.csv"
+  processed_path: "data/processed/credit_clean.parquet"
+  rejected_raw_path: "data/raw/rejected_2007_to_2018Q4.csv.gz"
 
 cleaning:
+  suspicious_values: ['NI', 'n/a', 'N/A', 'Not Available', '', ' ', 'None', 'null']
   emp_length_missing: ["NI"]
   dti_mask: 999.0
 
 split:
-  train_ratio: 0.7
+  train_ratio: 0.7          # 按 issue_d 时间排序：前 70% train / 后 30% OOT，OOT 封存
+  dev_ratio_within_train: 0.8   # train 内部再按时间切：前 80% dev(建模) / 后 20% cal(校准)
+
+features:
+  numeric: [revenue, dti_n, loan_amnt, fico_n]
+  categorical: [purpose, home_ownership_n, emp_length]
+  # 决策记录（2026-08-18）：emp_length IV=0.007 < 0.02 常规应剔除，
+  # 但其 missing bin 违约率 26.96% vs 总体 18.7%（MNAR），缺失本身是风险信号，故保留。
+  excluded_cols:
+    id: "主键，unique=行数，纯噪声"
+    experience_c: "top1 concentration 99.998%，近零方差"
+    title: "自由文本 61,452 唯一值"
+    desc: "缺失率 91.2%"
+    zip_code: "zip3 基数 946，暂不建模（备用：州级聚合特征）"
+  woe:
+    q: 5
+    min_samples_cat: 1000
+    monotonic: false        # true 则强制 WOE 单调（行业惯例），当前 7 特征实测均近似单调
+
+scorecard:
+  base_score: 600.0        # 参考 Good/Bad=base_odds 时的分数
+  base_odds: 50.0          # Good : Bad = 50 : 1
+  pdo: 20.0                # odds 翻倍加 20 分
+
+ifrs9:
+  lgd: 0.45                # 假设值：数据缺 recoveries，真实项目用历史回收率估计
+  ead_col: "loan_amnt"     # 假设值：缺动态余额，用贷款金额近似 EAD
+  stage2_tenor_multiplier: 2.0   # lifetime ECL 的简化期限系数
+
+monitoring:
+  psi_stable: 0.1
+  psi_retrain: 0.25
+  calibration_gap_threshold: 0.03
+  auc_floor: 0.60
+
+irb:
+  capital_ratio: 0.08      # 最低资本充足率；RWA = 12.5 × K × EAD（12.5 = 1/8%）

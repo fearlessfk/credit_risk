@@ -30,3 +30,19 @@
 ## 当前学习主线
 
 `M5.3` 先验证手写 Logistic 与 `statsmodels.Logit` 的 MLE 结果一致；`M5.4` 再把 Logistic 的 log-odds 转成业务可读的 Credit Score。完成 M5 学习和验收后，再将最终模型逻辑整理到 `src/modeling.py` 与 `src/scorecard.py`。
+
+## 一键复现（2026-08-18 审查修复后新增）
+
+```bash
+python scripts/run_all.py    # M1 清洗 → 切分 → WOE → Logistic → recalibration → 验证 → 评分卡 → ECL → IRB → 压力测试
+```
+
+产出：`output/reports/run_all_report.md`（全链路报告）+ `output/models/model_artifacts.pkl`（WOE binners + 模型 + 评分卡）。
+全部参数集中在 `config/config.yaml`（经 `src/config.py` 读取），无硬编码路径/参数。
+
+## 工程约定
+
+- `python -m pytest tests`：187 个测试（src 层全覆盖，含回归测试）。
+- CI：`.github/workflows/ci.yml`（push 自动跑 pytest）。
+- 版本锁定：`requirements.txt` 用 `==`（复现一致性）。
+- 依赖：pandas/numpy/scikit-learn/statsmodels/xgboost/shap/pyyaml/pyarrow。

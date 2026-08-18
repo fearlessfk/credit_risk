@@ -52,9 +52,12 @@ def run_m1_pipeline(raw_path: str | Path, report_path: str | Path,
 
 
 if __name__ == '__main__':
-    PROJECT_ROOT = Path(__file__).resolve().parents[1]
-    RAW = PROJECT_ROOT / 'data' / 'raw' / 'LC_loans_granting_model_dataset.csv'
-    REPORT = PROJECT_ROOT / 'output' / 'reports' / 'm1_data_quality_report.md'
-    PROCESSED = PROJECT_ROOT / 'data' / 'processed' / 'credit_clean.parquet'
+    from src.config import load_config, project_root
+
+    cfg = load_config()
+    ROOT = project_root()
+    RAW = ROOT / cfg['data']['raw_path']
+    REPORT = ROOT / 'output' / 'reports' / 'm1_data_quality_report.md'
+    PROCESSED = ROOT / cfg['data']['processed_path']
     df_clean = run_m1_pipeline(RAW, REPORT, PROCESSED)
     logger.info('M1 pipeline 完成，清洗后规模: %s', df_clean.shape)
