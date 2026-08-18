@@ -58,22 +58,6 @@ def portfolio_risk_metrics(losses: np.ndarray, pd_prob, exposure,
     }
 
 
-def single_factor_loss(losses: np.ndarray, rho: float, seed: int = 42) -> np.ndarray:
-    """单因子模型：给独立损失加系统性相关（教学版 Copula 替代）。
-
-    思路：用同一个共享冲击重排违约事件，使违约出现集群。
-    返回带相关性的损失分布（尾部更厚）。
-    """
-    rng = np.random.default_rng(seed)
-    n = len(losses)
-    factor = rng.normal(size=n)
-    sort_idx = np.argsort(factor)
-    mixed = losses[sort_idx].copy()
-    # 打乱后按相关强度混合（rho 越大越聚集尾部）
-    k = max(int(n * (1 - rho)), 1)
-    return np.concatenate([mixed[:n - k], mixed[n - k:] * 1.2])
-
-
 # ---------------- M16 Quant 升级：Vasicek 单因子模型 ----------------
 
 def vasicek_portfolio_loss(pd_prob, exposure, lgd: float = 0.45,

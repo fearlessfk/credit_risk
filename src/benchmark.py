@@ -16,6 +16,8 @@ import pandas as pd
 from sklearn.metrics import roc_auc_score
 from xgboost import XGBClassifier
 
+from src.validation import _proba_positive
+
 
 class BenchmarkModels:
     """持有基准模型并产出 OOT AUC 对比表。
@@ -40,12 +42,6 @@ class BenchmarkModels:
             n_jobs=-1,
         )
 
-    @staticmethod
-    def _proba_positive(model, X) -> np.ndarray:
-        """统一取违约概率：兼容 predict_proba 返回 (n,) 或 (n,2) 的模型。"""
-        p = np.asarray(model.predict_proba(X), dtype=float)
-        return p[:, 1] if p.ndim == 2 else p
-
     def fit_on(self, X: pd.DataFrame, y) -> 'BenchmarkModels':
         """全部模型都在同一份 train 上 fit（红线①）。"""
         for name, model in self.models.items():
@@ -57,8 +53,8 @@ class BenchmarkModels:
         """train/oot AUC 对比表，OOT 只 predict（红线②）。"""
         rows = []
         for name, model in self.models.items():
-            p_tr = self._proba_positive(model, X_train)
-            p_oot = self._proba_positive(model, X_oot)
+            p_tr = _proba_positive(model, X_train)
+            p_oot = _proba_positive(model, X_oot)
             rows.append({
                 'model': name,
                 'train_AUC': round(float(roc_auc_score(y_train, p_tr)), 4),

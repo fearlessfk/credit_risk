@@ -38,7 +38,8 @@ def test_auc_table_returns_expected_shape_and_range():
     assert (table['oot_AUC'] < 1.0).all()
 
 
-def test_auc_table_requires_fit_first_shape_consistency():
+def test_auc_table_after_fit_returns_valid_rows():
+    # 修复记录 2026-08-18：原名暗示测"未 fit"，实际测的是 fit 后对比表一致性——改名求实
     X_tr, y_tr, X_ot, y_ot = _make_benchmark_data()
     # 未 fit 的模型 predict_proba 前会怎样交给模型自身；这里确保对比表不因列数炸掉
     bench = BenchmarkModels({

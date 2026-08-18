@@ -4,7 +4,7 @@ import pytest
 from src.portfolio_var import (copula_portfolio_loss,
                                evt_expected_shortfall,
                                monte_carlo_portfolio_loss,
-                               portfolio_risk_metrics, single_factor_loss,
+                               portfolio_risk_metrics,
                                vasicek_portfolio_loss)
 
 
@@ -47,16 +47,6 @@ def test_economic_capital_formula():
     res = portfolio_risk_metrics(losses, p, e, lgd=0.45, conf99=0.9)
     # el = 0.5*0.45*1000 = 225
     assert res['el'] == pytest.approx(225.0)
-
-
-def test_single_factor_thickens_tail():
-    rng = np.random.default_rng(5)
-    p = rng.uniform(0.05, 0.3, 2000)
-    e = rng.uniform(1000, 20000, 2000)
-    indep = monte_carlo_portfolio_loss(p, e, lgd=0.45, n_sim=3000)
-    corr = single_factor_loss(indep, rho=0.5)
-    # 相关性版本尾部应更厚：99 分位更高
-    assert np.quantile(corr, 0.99) >= np.quantile(indep, 0.99)
 
 
 # ---------------- M16 Quant 升级：Vasicek / Copula / EVT ----------------
