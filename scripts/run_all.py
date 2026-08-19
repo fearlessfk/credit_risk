@@ -31,11 +31,15 @@ import pandas as pd
 from src.config import load_config, project_root
 from src.data_loader import load_credit_data
 from src.data_quality import missing_vs_target
+from src.drift import adversarial_validation
 from src.ecl import attribute_ecl, concentration_share, portfolio_ecl
 from src.feature_engineering import CategoryWOEBinner, build_woe_features, calc_iv
 from src.irb import rwa_and_capital
+from src.master_scale import (assign_grades, build_master_scale,
+                              grade_default_rate_by_year, grade_mix_by_year)
 from src.modeling import LogisticClassifier, recalibrate_intercept
 from src.pipeline import run_m1_pipeline
+from src.reason_codes import format_rejection_notice, generate_reason_codes
 from src.scorecard import Scorecard, score_band_table
 from src.split import split_dev_cal, split_train_oot
 from src.stress import stress_scenarios_macro
@@ -152,6 +156,22 @@ def main() -> None:
     irb = rwa_and_capital(p_oot, ead, lgd=lgd,
                           capital_ratio=float(cfg['irb']['capital_ratio']))
 
+    # ---------- Master Scale（P0：欧洲银行 PD 模型标配交付物）----------
+    ms = build_master_scale(score_oot, p_oot, y_oot.to_numpy(), n_grades=12)
+    oot_grades = assign_grades(score_oot, ms)
+    ms_mix = grade_mix_by_year(oot, oot_grades)
+    ms_stab = grade_default_rate_by_year(oot, oot_grades)
+
+    # ---------- Adversarial Validation（P0：特征级漂移归因）----------
+    adv = adversarial_validation(X_train, X_oot)
+
+    # ---------- Reason Codes（P0：FCRA/Reg B 合规拒贷理由）----------
+    rc = generate_reason_codes(scorer, X_oot, top_k=3)
+    reject_cut = float(np.quantile(score_oot, 0.20))   # 底部20%模拟拒贷档
+    worst_idx = rc['total_score'].idxmin()
+    notice = format_rejection_notice(rc.loc[[worst_idx]].iloc[0],
+                                     applicant_id=f'OOT-{worst_idx}', cutoff=reject_cut)
+
     # ---------- 压力测试 ----------
     stress_tbl = stress_scenarios_macro(p_oot, ead, lgd=lgd)
 
@@ -183,7 +203,22 @@ def main() -> None:
         f'- K 均值: {irb["k"].mean():.4f} | RWA: ${irb["rwa_total"]/1e9:.2f}B | '
         f'资本: ${irb["capital"]/1e6:.1f}M（= K×EAD）',
         f'- 恒等式校验: capital ≈ K×EAD = ${(irb["k"]*ead).sum()/1e6:.1f}M', '',
-        '## 8. 宏观压力测试', stress_tbl.to_markdown(index=False), '',
+        '## 8. Master Scale（12 级，OOT）', ms.round(4).to_markdown(), '',
+        '### 等级构成按发放年漂移（%）',
+        ms_mix.iloc[:, :8].to_markdown(), '',
+        '### 每等级各年实际违约率（等级质量稳定性）',
+        ms_stab.iloc[:, :8].to_markdown(), '',
+        '> 注：真实迁移矩阵需存量组合逐季重打分（panel 数据）；本表为发放截面下'
+        '的等级稳定性等价物（诚实边界）。', '',
+        '## 9. Adversarial Validation（特征级漂移归因）',
+        f'- train vs OOT 分类 AUC: {adv["auc"]}（0.5=无漂移）',
+        f'- 判定: {adv["verdict"]}',
+        '### 漂移强度 top 特征（|coef|）',
+        adv['importance'].head(7).round(4).to_markdown(), '',
+        '## 10. Reason Codes（合规拒贷理由示例，FCRA/Reg B）',
+        f'- 模拟拒贷分数线（OOT 底部 20%）: {reject_cut:.0f} 分',
+        '', '```', notice, '```', '',
+        '## 11. 宏观压力测试', stress_tbl.to_markdown(index=False), '',
         f'---\n耗时 {time.time()-t0:.1f}s | 工件: output/models/model_artifacts.pkl',
     ]
 
