@@ -1,12 +1,23 @@
-"""M6 生产代码：模型基准对比（XGBoost vs Logistic）。
+"""M6 生产代码：Champion / Challenger 框架（SR 11-7 "effective challenge"）。
 
-业务：回答"评分卡够不够用"。用与 Logistic 完全相同的特征集训练 XGBoost，
-双方都只在 OOT 上打分，以 OOT AUC 为唯一对比标准（防过拟合/防 look-ahead）。
+业务（监管语言）
+----------------
+- Champion（守擂方）= Logistic 评分卡：可解释、监管友好、审批/定价直接消费。
+- Challenger（挑战方）= XGBoost：性能上限探针（performance ceiling probe），
+  回答"线性评分卡离机器学习上限还差多少"。
+- Materiality threshold（重要性阈值）：challenger 领先 ≤1pt → 评分卡够用；
+  1~5pt → 存在非线性信号，可增强评分卡；>5pt → 警惕复杂度或数据泄露，
+  触发升级（escalation）：复核特征工程后再考虑换模型。
+- 纪律：同一特征集、OOT 只 predict、只看 OOT AUC——对比才成立。
+
+SR 11-7 要求银行对重要模型维持"有效挑战"（independent challenge）；
+本模块把 M6 的对比表按该框架语义化——挑战方不是为了刷分，是为治理服务。
 
 用法
 ----
-    xgb = make_xgboost()
-    table = compare_auc(xgb, X_train, y_train, X_oot, y_oot)
+    bench = BenchmarkModels({'Logistic': logit, 'XGBoost': xgb}).fit_on(X_train, y_train)
+    table = bench.auc_table(X_train, y_train, X_oot, y_oot)
+    decision = bench.recommend(table)   # 含 materiality 阈值与升级路径
 """
 
 from __future__ import annotations
@@ -63,7 +74,13 @@ class BenchmarkModels:
         return pd.DataFrame(rows)
 
     def recommend(self, table: pd.DataFrame) -> str:
-        """按 M6.1 决策表给出结论（只依据 OOT AUC）。"""
+        """Challenger 决策表（SR 11-7 materiality threshold + 升级路径）。
+
+        gap = challenger OOT AUC − champion OOT AUC：
+        - ≤0.01：维持 champion（可解释性收益 > 性能损失）
+        - ≤0.05：champion 保留，非线性信号回流特征层（增强分箱/交互项）
+        - >0.05：触发 escalation——先查泄露/过拟合，复核后才考虑换模型
+        """
         if len(table) < 2:
             return '至少需要两个模型才能对比'
         logit_oot = table.loc[table['model'] == 'Logistic', 'oot_AUC'].iloc[0]
