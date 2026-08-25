@@ -160,3 +160,68 @@ def psi(expected, actual, n_bins: int = 10, eps: float = 1e-6) -> float:
 
     term = (a_pct - e_pct) * np.log((a_pct + eps) / (e_pct + eps))
     return float(term.sum())
+
+
+# ---------------- P1: Bootstrap 置信区间 ----------------
+
+def bootstrap_metrics(y_true, p_pred, n_boot: int = 200, seed: int = 42,
+                      ci: float = 0.95) -> dict:
+    """AUC / KS 的 bootstrap 置信区间（把点估计升级为区间估计）。
+
+    业务：OOT AUC 0.6585 是点估计，无置信区间无法回答"和 0.65 的差异
+    是不是噪声"。bootstrap 重采样 n_boot 次，返回均值与 CI 上下界。
+    解读：CI 不含 0.5 → 区分度显著；两个模型 CI 大量重叠 → 差异不显著。
+    """
+    y = np.asarray(y_true)
+    p = np.asarray(p_pred, dtype=float)
+    if y.shape != p.shape:
+        raise ValueError('y 与 p 形状不一致')
+    if n_boot < 10:
+        raise ValueError(f'n_boot 至少 10，收到 {n_boot}')
+
+    rng = np.random.default_rng(seed)
+    n = len(y)
+    aucs, kss = [], []
+    for _ in range(n_boot):
+        idx = rng.integers(0, n, n)
+        yb, pb = y[idx], p[idx]
+        if len(np.unique(yb)) < 2:
+            continue                        # 重采样后单类，跳过
+        aucs.append(roc_auc_score(yb, pb))
+        kss.append(ks(yb, pb))
+
+    alpha = (1 - ci) / 2
+    return {
+        'auc': round(float(np.mean(aucs)), 4),
+        'auc_lo': round(float(np.quantile(aucs, alpha)), 4),
+        'auc_hi': round(float(np.quantile(aucs, 1 - alpha)), 4),
+        'ks': round(float(np.mean(kss)), 4),
+        'ks_lo': round(float(np.quantile(kss, alpha)), 4),
+        'ks_hi': round(float(np.quantile(kss, 1 - alpha)), 4),
+        'n_boot': len(aucs),
+    }
+
+
+# ---------------- P1: 特征级 CSI（Characteristic Stability Index） ----------------
+
+def csi(train_woe: pd.Series, oot_woe: pd.Series, eps: float = 1e-6) -> float:
+    """特征级 CSI：单个 WOE 特征在 train vs OOT 的分箱占比漂移。
+
+    与 PSI 的区别：PSI 看总分漂移（一个数字），CSI 逐特征看——
+    哪个特征的客群构成在漂，直接指导重分箱/剔除决策。
+    WOE 编码后每箱是离散值，按唯一值分组（无需 qcut）。
+    解读阈值与 PSI 一致：<0.1 稳定 / 0.1~0.25 关注 / >0.25 大漂移。
+    """
+    a = pd.Series(np.asarray(train_woe, dtype=float)).value_counts(normalize=True)
+    b = pd.Series(np.asarray(oot_woe, dtype=float)).value_counts(normalize=True)
+    idx = a.index.union(b.index)
+    e_pct = a.reindex(idx, fill_value=0.0)
+    a_pct = b.reindex(idx, fill_value=0.0)
+    term = (a_pct - e_pct) * np.log((a_pct + eps) / (e_pct + eps))
+    return float(term.sum())
+
+
+def csi_report(X_train: pd.DataFrame, X_oot: pd.DataFrame) -> pd.Series:
+    """全部 WOE 特征的 CSI，按漂移强度降序（监控报表一行调用）。"""
+    out = {c: csi(X_train[c], X_oot[c]) for c in X_train.columns}
+    return pd.Series(out).sort_values(ascending=False).round(4)

@@ -18,6 +18,16 @@ split:
 features:
   numeric: [revenue, dti_n, loan_amnt, fico_n]
   categorical: [purpose, home_ownership_n, emp_length]
+  # v2 增强特征（P1 实验，scripts/feature_v2_experiment.py 对比 7v9）：
+  # - addr_state：州级分类特征（CategoryWOEBinner 自动合并小州进 OTHER）
+  # - loan_to_income：loan_amnt/revenue，行业经典比例特征，clip [0,5] 防极端
+  v2_extra_numeric: [loan_to_income]
+  v2_extra_categorical: [addr_state]
+  v2_derived:
+    loan_to_income:
+      numerator: loan_amnt
+      denominator: revenue
+      clip: [0.0, 5.0]
   # 决策记录（2026-08-18）：emp_length IV=0.007 < 0.02 常规应剔除，
   # 但其 missing bin 违约率 26.96% vs 总体 18.7%（MNAR），缺失本身是风险信号，故保留。
   excluded_cols:

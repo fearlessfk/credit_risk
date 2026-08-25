@@ -224,3 +224,45 @@ def test_woebinner_monotonic_untouched_when_already_monotonic():
     assert b_mono.is_monotonic_ is True
     assert len(b_mono.table_) == len(b_plain.table_)
     assert b_mono.iv_ == pytest.approx(b_plain.iv_, rel=1e-9)
+
+
+# ---------------- P1: 监管参数（woe_clip / breaks 专家调箱） ----------------
+
+def test_woebinner_clip_caps_extreme_woe():
+    # 构造极端分离：低分段 99% 违约、高分段 1% 违约 -> 原始 |WOE| >> 3
+    rng = np.random.default_rng(3)
+    x = np.r_[rng.uniform(0, 1, 1000), rng.uniform(9, 10, 1000)]
+    y = np.r_[(rng.uniform(0, 1, 1000) < 0.99).astype(int),
+              (rng.uniform(0, 1, 1000) < 0.01).astype(int)]
+    df = pd.DataFrame({'f': x, 'Default': y})
+
+    b_raw = WOEBinner(q=4, woe_clip=None).fit(df, 'f')
+    b_clip = WOEBinner(q=4, woe_clip=3.0).fit(df, 'f')
+    assert b_raw.table_['woe'].abs().max() > 3.0        # 未封顶时确实极端
+    assert b_clip.table_['woe'].abs().max() <= 3.0      # 封顶生效
+    assert b_clip.iv_ < b_raw.iv_                        # 封顶轻微降 IV（保守性）
+
+
+def test_woebinner_breaks_override_expert_binning():
+    # 专家调箱：手动给 2 个内边界 -> 恰好 3 箱，边界与指定一致
+    df = _make_df()
+    b = WOEBinner(breaks=[660, 710]).fit(df, 'fico_n')
+    assert len(b.table_) == 3
+    inner = [e for e in b.edges_ if np.isfinite(e)]
+    assert inner == pytest.approx([660, 710])
+    # 越界值（低于 660 很多 / 高于 710 很多）transform 后落首/末箱
+    out = b.transform(pd.DataFrame({'fico_n': [400, 850]}), 'fico_n')
+    assert out.notna().all()
+
+
+def test_woebinner_breaks_documented_in_attributes():
+    # 干预留痕：fit 后能查到这是专家边界（audit 需要）
+    df = _make_df()
+    b = WOEBinner(breaks=[660, 710]).fit(df, 'fico_n')
+    assert b.breaks == [660, 710]
+
+
+def test_woebinner_breaks_empty_raises():
+    df = _make_df()
+    with pytest.raises(ValueError):
+        WOEBinner(breaks=[]).fit(df, 'fico_n')

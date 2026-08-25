@@ -23,6 +23,32 @@ def test_make_xgboost_defaults_builds_model():
     assert isinstance(m, object)
 
 
+def test_make_lightgbm_challenger():
+    m = BenchmarkModels.make_lightgbm(n_estimators=30)
+    X_tr, y_tr, X_ot, y_ot = _make_benchmark_data(n=2000)
+    m.fit(X_tr, y_tr)
+    assert m.predict_proba(X_ot).shape[0] == len(X_ot)
+
+
+def test_make_catboost_challenger():
+    m = BenchmarkModels.make_catboost(n_estimators=30)
+    X_tr, y_tr, X_ot, y_ot = _make_benchmark_data(n=2000)
+    m.fit(X_tr, y_tr)
+    assert m.predict_proba(X_ot).shape[0] == len(X_ot)
+
+
+def test_multi_challenger_auc_table():
+    X_tr, y_tr, X_ot, y_ot = _make_benchmark_data(n=4000)
+    bench = BenchmarkModels({
+        'Logistic': LogisticClassifier(),
+        'XGBoost': BenchmarkModels.make_xgboost(n_estimators=50, max_depth=2),
+        'LightGBM': BenchmarkModels.make_lightgbm(n_estimators=50),
+    }).fit_on(X_tr, y_tr)
+    table = bench.auc_table(X_tr, y_tr, X_ot, y_ot)
+    assert len(table) == 3
+    assert (table['oot_AUC'] > 0.5).all()
+
+
 def test_auc_table_returns_expected_shape_and_range():
     X_tr, y_tr, X_ot, y_ot = _make_benchmark_data()
     logit = LogisticClassifier()

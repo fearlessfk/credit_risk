@@ -28,6 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import numpy as np
 import pandas as pd
 
+from src.backtesting import rolling_origin_eval
 from src.config import load_config, project_root
 from src.data_loader import load_credit_data
 from src.data_quality import missing_vs_target
@@ -38,12 +39,16 @@ from src.irb import rwa_and_capital
 from src.master_scale import (assign_grades, build_master_scale,
                               grade_default_rate_by_year, grade_mix_by_year)
 from src.modeling import LogisticClassifier, recalibrate_intercept
+from src.monitoring import log_experiment
 from src.pipeline import run_m1_pipeline
+from src.plotting import (plot_master_scale, plot_rolling_backtest, plot_woe,
+                          save_fig)
 from src.reason_codes import format_rejection_notice, generate_reason_codes
 from src.scorecard import Scorecard, score_band_table
 from src.split import split_dev_cal, split_train_oot
 from src.stress import stress_scenarios_macro
-from src.validation import discrimination_report, hl_test, ks, psi
+from src.validation import (bootstrap_metrics, csi_report, discrimination_report,
+                            hl_test, ks, psi)
 from sklearn.metrics import roc_auc_score
 
 logging.basicConfig(level=logging.INFO,
@@ -175,6 +180,18 @@ def main() -> None:
     # ---------- 压力测试 ----------
     stress_tbl = stress_scenarios_macro(p_oot, ead, lgd=lgd)
 
+    # ---------- P1：bootstrap CI / CSI / rolling backtesting ----------
+    boot = bootstrap_metrics(y_oot.to_numpy(), p_oot, n_boot=200)
+    csi_tbl = csi_report(X_train, X_oot)
+    bt = rolling_origin_eval(df_model, num_feats, cat_feats,
+                             first_test_year=2013)
+    fig_dir = root / 'output' / 'figures'
+    fig_dir.mkdir(parents=True, exist_ok=True)
+    save_fig(plot_rolling_backtest(bt), fig_dir / 'rolling_backtest.png')
+    save_fig(plot_master_scale(ms), fig_dir / 'master_scale.png')
+    for c in num_feats[:2]:
+        save_fig(plot_woe(binners[c], c), fig_dir / f'woe_{c}.png')
+
     # ---------- 报告 ----------
     report_lines += [
         '## 1. 数据与切分',
@@ -219,6 +236,15 @@ def main() -> None:
         f'- 模拟拒贷分数线（OOT 底部 20%）: {reject_cut:.0f} 分',
         '', '```', notice, '```', '',
         '## 11. 宏观压力测试', stress_tbl.to_markdown(index=False), '',
+        '## 12. Bootstrap 95% CI（OOT 区分度区间估计）',
+        f"- AUC: {boot['auc']} [{boot['auc_lo']}, {boot['auc_hi']}]"
+        f"（CI 不含 0.5 → 区分度显著）",
+        f"- KS:  {boot['ks']} [{boot['ks_lo']}, {boot['ks_hi']}]", '',
+        '## 13. 特征级 CSI（train vs OOT，<0.1 稳定）',
+        csi_tbl.to_markdown(), '',
+        '## 14. Rolling-Origin Backtest（逐年回放：KS/AUC/校准缺口）',
+        bt.to_markdown(index=False), '',
+        f'![rolling backtest](figures/rolling_backtest.png)', '',
         f'---\n耗时 {time.time()-t0:.1f}s | 工件: output/models/model_artifacts.pkl',
     ]
 

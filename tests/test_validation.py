@@ -1,9 +1,11 @@
 import numpy as np
 import pandas as pd
 import pytest
+from sklearn.metrics import roc_auc_score
 
 from src.modeling import LogisticClassifier
-from src.validation import (discrimination_report, hl_test, ks, ks_p_value,
+from src.validation import (bootstrap_metrics, csi, csi_report,
+                            discrimination_report, hl_test, ks, ks_p_value,
                             psi)
 
 
@@ -161,3 +163,51 @@ def test_ks_p_value_in_0_1():
 def test_ks_p_value_raises_single_class():
     with pytest.raises(ValueError):
         ks_p_value(np.array([1, 1, 1]), np.array([0.1, 0.2, 0.3]))
+
+
+# ---------------- P1: Bootstrap CI / CSI ----------------
+
+def test_bootstrap_ci_covers_point_estimate():
+    X_tr, y_tr, X_ot, y_ot = _make_data(n=5000)
+    clf = LogisticClassifier().fit(X_tr, y_tr)
+    p_ot = clf.predict_proba(X_ot)
+    bm = bootstrap_metrics(y_ot, p_ot, n_boot=50)
+    point_auc = float(roc_auc_score(y_ot, p_ot))
+    assert bm['auc_lo'] <= point_auc <= bm['auc_hi'] + 0.005   # CI 覆盖点估计
+    assert bm['ks_lo'] <= bm['ks'] <= bm['ks_hi']
+    assert bm['n_boot'] > 40
+
+
+def test_bootstrap_ci_random_model_includes_half():
+    rng = np.random.default_rng(1)
+    y = np.array([0] * 500 + [1] * 500)
+    p = rng.uniform(0, 1, 1000)
+    bm = bootstrap_metrics(y, p, n_boot=50)
+    assert bm['auc_lo'] <= 0.5 <= bm['auc_hi']                # 随机模型 CI 含 0.5
+
+
+def test_bootstrap_raises_on_bad_input():
+    with pytest.raises(ValueError):
+        bootstrap_metrics(np.array([0, 1]), np.array([0.1, 0.2]), n_boot=5)
+
+
+def test_csi_identical_is_zero_and_drift_detected():
+    rng = np.random.default_rng(2)
+    woe_tr = pd.Series(rng.choice([-0.3, 0.0, 0.4], size=5000, p=[0.3, 0.4, 0.3]))
+    assert csi(woe_tr, woe_tr) == pytest.approx(0.0, abs=1e-8)
+    # 漂移：OOT 占比整体移向危险箱
+    woe_ot = pd.Series(rng.choice([-0.3, 0.0, 0.4], size=5000, p=[0.6, 0.3, 0.1]))
+    assert csi(woe_tr, woe_ot) > 0.25                          # 大漂移阈值
+
+
+def test_csi_report_sorted_and_complete():
+    rng = np.random.default_rng(3)
+    X_tr = pd.DataFrame({
+        'a': rng.choice([-0.2, 0.3], 3000),
+        'b': rng.choice([-0.5, 0.1], 3000),
+    })
+    X_ot = X_tr.copy()
+    X_ot['a'] = rng.choice([-0.2, 0.3], len(X_ot), p=[0.7, 0.3])   # 只漂 a
+    rep = csi_report(X_tr, X_ot)
+    assert list(rep.index) == ['a', 'b']                      # a 漂移更大排前
+    assert rep['b'] == pytest.approx(0.0, abs=1e-8)

@@ -63,3 +63,44 @@ def monitor_report(scores_base, scores_monitor, pred_prob, y_actual,
         ],
     }
     return pd.DataFrame(rows)
+
+
+# ---------------- P2: 轻量实验记录（experiment log） ----------------
+
+def log_experiment(path, metrics: dict) -> str:
+    """把一次训练/验证的关键指标追加到 CSV（轻量 MLflow 替代）。
+
+    业务：模型迭代要有可追溯的实验历史——"上次 OOT AUC 是多少"
+    不应该靠翻 notebook 输出。首行写表头（列 = 排序后的 metrics 键，
+    外加 timestamp），追加写数据行。
+    """
+    from pathlib import Path
+    import time
+
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    cols = ['timestamp'] + sorted(metrics.keys())
+    if path.exists():
+        try:
+            old_cols = list(pd.read_csv(path, nrows=0).columns)
+        except Exception:
+            old_cols = []
+        new_cols = [c for c in cols if c not in old_cols]
+        # 列集变化时重写（对齐新旧列，缺的填空）
+        if new_cols:
+            df_old = pd.read_csv(path)
+            df_new = pd.DataFrame([{**metrics, 'timestamp': time.strftime('%Y-%m-%d %H:%M:%S')}])
+            for c in cols:
+                if c not in df_old:
+                    df_old[c] = ''
+                if c not in df_new:
+                    df_new[c] = ''
+            pd.concat([df_old[cols], df_new[cols]]).to_csv(path, index=False)
+            return str(path)
+
+    row = {**metrics, 'timestamp': time.strftime('%Y-%m-%d %H:%M:%S')}
+    df = pd.DataFrame([row])[cols]
+    header_needed = not path.exists()
+    df.to_csv(path, mode='a', header=header_needed, index=False)
+    return str(path)

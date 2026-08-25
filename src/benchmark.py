@@ -53,6 +53,36 @@ class BenchmarkModels:
             n_jobs=-1,
         )
 
+    @staticmethod
+    def make_lightgbm(n_estimators: int = 200, max_depth: int = 3,
+                      learning_rate: float = 0.1,
+                      random_state: int = 42):
+        """LightGBM challenger（P2：扩大挑战方阵营，SHAP TreeExplainer 兼容）。
+
+        延迟 import：未安装 lightgbm 时其余功能不受影响。
+        """
+        from lightgbm import LGBMClassifier
+        return LGBMClassifier(
+            n_estimators=n_estimators, max_depth=max_depth,
+            learning_rate=learning_rate, random_state=random_state,
+            n_jobs=-1, verbose=-1,
+        )
+
+    @staticmethod
+    def make_catboost(n_estimators: int = 200, max_depth: int = 3,
+                      learning_rate: float = 0.1,
+                      random_state: int = 42):
+        """CatBoost challenger（P2：第三挑战方， ordinal boosting 风格）。
+
+        延迟 import：未安装 catboost 时其余功能不受影响。
+        """
+        from catboost import CatBoostClassifier
+        return CatBoostClassifier(
+            iterations=n_estimators, depth=max_depth,
+            learning_rate=learning_rate, random_state=random_state,
+            verbose=False,
+        )
+
     def fit_on(self, X: pd.DataFrame, y) -> 'BenchmarkModels':
         """全部模型都在同一份 train 上 fit（红线①）。"""
         for name, model in self.models.items():

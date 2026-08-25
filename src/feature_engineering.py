@@ -43,11 +43,20 @@ class WOEBinner:
     monotonic=True 时（评分卡行业惯例）：分箱后 WOE 非单调则迭代合并
     |ΔWOE| 最小的相邻箱，直到单调（业务可解释）或只剩 2 箱。
     fit 后可用 is_monotonic_ 检查；monotonic=False（默认）保持纯等频行为。
+
+    监管参数（P1，2026-08-19）：
+    - woe_clip：WOE 封顶（默认 3.0，监管惯例 |WOE|<=3，防单箱极端分数）
+    - breaks：专家调箱边界（内边界列表，等价 scorecardpy::woebin_adj 的
+      breaks_adj）。提供时优先于 qcut——专家干预必须留痕：调用方应把
+      手工边界和业务理由记录在 config/开发文档里（conceptual soundness 的人证）。
     """
 
-    def __init__(self, q: int = 10, monotonic: bool = False):
+    def __init__(self, q: int = 10, monotonic: bool = False,
+                 woe_clip: float | None = 3.0, breaks: list[float] | None = None):
         self.q = q
         self.monotonic = monotonic
+        self.woe_clip = woe_clip
+        self.breaks = breaks
         self.edges_: np.ndarray | None = None    # 分箱边界（fit 后才有）
         self.woe_map_ = None                      # 箱 -> WOE 值（fit 后才有）
         self.missing_woe_: float | None = None    # 缺失值专属 WOE
@@ -81,8 +90,19 @@ class WOEBinner:
         return edges, good, bad
 
     def fit(self, df: pd.DataFrame, col: str, target: str = 'Default') -> 'WOEBinner':
-        """只从 df（必须是 train）学习分箱边界和 WOE。"""
-        bins, edges = pd.qcut(df[col], q=self.q, duplicates='drop', retbins=True)
+        """只从 df（必须是 train）学习分箱边界和 WOE。
+
+        breaks 提供时用专家边界（自动补 ±inf），否则等频 qcut。
+        """
+        if self.breaks is not None:
+            if len(self.breaks) < 1:
+                raise ValueError('breaks 至少要 1 个内边界')
+            edges = np.array([-np.inf] + sorted(float(b) for b in self.breaks) + [np.inf])
+            bins = pd.cut(df[col], bins=edges)
+        else:
+            bins, edges = pd.qcut(df[col], q=self.q, duplicates='drop', retbins=True)
+            edges = np.asarray(edges, dtype=float)
+            edges[0], edges[-1] = -np.inf, np.inf   # 与专家边界同口径：越界交给 transform clip
         g = df.groupby(bins, observed=True)[target].agg(['sum', 'count'])
 
         good = (g['count'] - g['sum']).to_numpy(dtype=float)
@@ -96,6 +116,8 @@ class WOEBinner:
         bad_pct = bad / bad.sum()
         with np.errstate(divide='ignore', invalid='ignore'):
             woe = np.log(good_pct / bad_pct)
+        if self.woe_clip is not None:
+            woe = np.clip(woe, -self.woe_clip, self.woe_clip)   # 监管惯例 |WOE|<=3
 
         intervals = pd.IntervalIndex.from_breaks(edges, closed='right')
         table = pd.DataFrame({

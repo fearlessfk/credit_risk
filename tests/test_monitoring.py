@@ -1,4 +1,5 @@
 import numpy as np
+import pandas as pd
 import pytest
 
 from src.monitoring import (calibration_deviation, discrimination_alert,
@@ -40,3 +41,27 @@ def test_monitor_report_structure():
     assert list(report.columns) == ['指标', '数值', '预警']
     assert len(report) == 3
     assert 'PSI' in report['指标'].values
+
+
+# ---------------- P2: experiment log ----------------
+
+def test_log_experiment_appends_rows(tmp_path):
+    from src.monitoring import log_experiment
+    p = tmp_path / 'experiments.csv'
+    log_experiment(p, {'oot_auc': 0.65, 'oot_ks': 0.22})
+    log_experiment(p, {'oot_auc': 0.66, 'oot_ks': 0.23})
+    df = pd.read_csv(p)
+    assert len(df) == 2
+    assert {'timestamp', 'oot_auc', 'oot_ks'} <= set(df.columns)
+    assert df['oot_auc'].iloc[1] == 0.66
+
+
+def test_log_experiment_handles_new_columns(tmp_path):
+    from src.monitoring import log_experiment
+    p = tmp_path / 'experiments.csv'
+    log_experiment(p, {'oot_auc': 0.65})
+    log_experiment(p, {'oot_auc': 0.66, 'psi': 0.02})   # 新增指标列
+    df = pd.read_csv(p)
+    assert len(df) == 2
+    assert 'psi' in df.columns
+    assert df['psi'].iloc[0] != df['psi'].iloc[0]        # 旧行该列为空
